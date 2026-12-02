@@ -26,10 +26,11 @@ column shape applies to another — verify live first, every time.
   and bexar-leads.
 
 ## v1.0 scope — what's NOT built yet
-- No owner mailing address, loan amount, lender, or appraised value
-  enrichment. Needs Tarrant Appraisal District's own ArcGIS endpoint,
-  which has not been researched or verified live — do not guess at a URL
-  for it the way old bexar-leads code once did for BCAD.
+- ENRICHMENT ADDED 2026-12-02 (`scraper/tad_enrich.py`): TAD certified roll via the City of Fort Worth's
+  public CAD_PARCELS_VIEW ArcGIS layer (testmapit.fortworthtexas.gov, verified live, where= queries work, no login).
+  Fills prop_id, appraised_value, mail_addr, absentee, year_built, arv_sqft, deed_date, legal_desc, and the
+  address when the notice had none (owner-name match, single single-family parcel only; flagged in `enrich_source`).
+  Still no loan amount or lender. If that "test" host ever disappears, find the production CAD_PARCELS_VIEW URL.
 - `doc_number` is a synthetic id (filed date + hash of grantor+address),
   not a real county document number — the listing exposes none. Revisit
   if a per-doc detail page turns out to be click-reachable after all.

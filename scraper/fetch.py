@@ -407,6 +407,16 @@ def main():
 
     log.info(f"FC: {len(new_records)} new records")
     all_records = existing + new_records
+    # 2026-12-02: owner/value/mailing enrichment from the TAD certified roll (see tad_enrich.py). Never blocks the run.
+    try:
+        import tad_enrich
+        n_addr = n_owner = 0
+        for _r in all_records:
+            _how = tad_enrich.enrich_record(_r)
+            n_addr += _how == "addr"; n_owner += _how == "owner"
+        log.info(f"TAD enrichment: {n_addr} matched by address, {n_owner} by owner name")
+    except Exception as e:
+        log.warning(f"TAD enrichment skipped: {e}")
     build_dashboard(all_records)
     log.info("Done.")
 
