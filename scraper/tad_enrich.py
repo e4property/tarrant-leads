@@ -16,18 +16,39 @@ SUFFIXES = {"ST","STREET","DR","DRIVE","LN","LANE","CT","COURT","TRL","TRAIL","R
 NAME_NOISE = {"JR", "SR", "II", "III", "IV", "ETAL", "ET", "AL", "EST", "ESTATE", "OF", "THE", "UX", "VIR", "AND", "LLC", "INC", "TRUST"}
 
 
-def _q(where, retries=3):
+# 2026-12-10 circuit breaker: the Fort Worth "test" host started hanging and every unmatched record
+# (hundreds, retried each run) burned 3 x 60s, so the job hit its 60-minute limit AFTER the scrape
+# had already finished and records were never saved. Cap total enrichment time and bail on a dead host.
+TOTAL_BUDGET_SEC = 300      # whole enrichment pass
+MAX_CONSEC_FAILS = 4        # this many failed queries in a row = host is down, stop trying
+_state = {"start": None, "fails": 0, "tripped": False}
+
+
+def _q(where, retries=2):
+    if _state["start"] is None:
+        _state["start"] = time.time()
+    if _state["tripped"]:
+        return None
+    if time.time() - _state["start"] > TOTAL_BUDGET_SEC:
+        _state["tripped"] = True
+        print(f"TAD enrichment: {TOTAL_BUDGET_SEC}s budget used up, skipping the rest until next run")
+        return None
     params = urllib.parse.urlencode({"where": where, "outFields": FIELDS, "returnGeometry": "false", "f": "json", "resultRecordCount": 50})
     err = None
     for _ in range(retries):
         try:
             req = urllib.request.Request(BASE + "?" + params, headers={"User-Agent": "Mozilla/5.0"})
-            d = json.load(urllib.request.urlopen(req, timeout=60))
+            d = json.load(urllib.request.urlopen(req, timeout=20))
             if "error" in d:
                 err = d["error"]; time.sleep(2); continue
+            _state["fails"] = 0
             return [f["attributes"] for f in d.get("features", [])]
         except Exception as e:  # noqa: BLE001
             err = e; time.sleep(2)
+    _state["fails"] += 1
+    if _state["fails"] >= MAX_CONSEC_FAILS:
+        _state["tripped"] = True
+        print(f"TAD enrichment: host failed {MAX_CONSEC_FAILS} queries in a row ({err}), skipping the rest until next run")
     return None
 
 
