@@ -59,6 +59,7 @@ MAX_PAGES    = 20   # absolute cap per run -- first run has no known_docs yet,
 PAGE_TIMEOUT = 40
 
 RECORDS_PATH = Path("dashboard/records.json")
+IMPORT_DIR = Path("data/clerk_import")   # hand-read listing rows, see load_manual_clerk_imports
 TODAY = datetime.now(timezone.utc)
 CUTOFF_DATE = TODAY - timedelta(days=KEEP_DAYS)
 
@@ -172,6 +173,90 @@ def make_doc_number(filed_date_raw, grantor, address_raw, blank_seq=None):
     return f"TAR-{date_part}-{h}"
 
 
+def build_record(grantor, sale_date_raw, filed_date_raw, address_raw, doc_number):
+    """One listing row -> one dashboard record. Used by the scraper and by the hand-read import."""
+    has_address = looks_like_address(address_raw)
+    street, city, zip_code = clean_address(address_raw) if has_address else ("", "", "")
+    # The cell shows "NAME+1, And 1 More" for co-grantors; keep the name only (doc_number still hashes the raw text).
+    owner = re.sub(r"\s*\+\d+.*$", "", grantor, flags=re.S)
+
+    sale_dt = parse_month_year(sale_date_raw)
+    days_until_sale = (sale_dt.date() - TODAY.date()).days if sale_dt else None
+
+    flags = ["NEW"]
+    if not has_address:
+        flags.append("NO ADDRESS - LEGAL DESC ONLY")
+    if not owner:
+        flags.append("NO OWNER - PARSE MISS")
+    if days_until_sale is not None:
+        if days_until_sale <= 14:
+            flags.append("URGENT")
+        elif days_until_sale <= 30:
+            flags.append("AUCTION SOON")
+
+    return {
+        "type": "NOF",
+        "source": "publicsearch",
+        "county": "tarrant",
+        "owner": owner.title(),
+        "address": street,
+        "city": city,
+        "zip": zip_code,
+        "mail_addr": "",
+        "absentee": False,
+        "duplicate": False,
+        "is_new": True,
+        "doc_number": doc_number,
+        "date_filed": filed_date_raw,
+        "date_recorded": filed_date_raw,
+        "sale_date": sale_date_raw,
+        "days_until_sale": days_until_sale,
+        "run_ts": TODAY.isoformat(),
+        "flags": flags,
+        "lender": "",
+        "loan_amount": "",
+        "loan_date": "",
+        "trustee": "",
+        "tenure_years": None,
+        "tenure_score_bonus": 0,
+        "prop_id": "",
+        "deed_date": "",
+        "last_sale_amt": "",
+        "appraised_value": "",
+        "appr_history": [],
+        "appr_trend": "",
+        "stacked": False,
+        "score": (8 if days_until_sale is not None and days_until_sale <= 30 else 6) if has_address else 4,
+    }
+
+
+def load_manual_clerk_imports(known_docs):
+    """Rows a person read off the clerk site in their own browser, because the site blocks this robot.
+    Each file is a JSON list of [grantor, sale_date, filed_date, address] exactly as the listing shows them."""
+    records = []
+    for path in sorted(IMPORT_DIR.glob("*.json")):
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as e:
+            log.warning(f"Could not read {path.name}: {e}")
+            continue
+        for row in rows:
+            grantor, sale_date_raw, filed_date_raw, address_raw = ((c or "").strip() for c in row)
+            grantor = "" if grantor.upper() == "N/A" else grantor
+            address_raw = "" if address_raw.upper() == "N/A" else address_raw
+            if not grantor and not address_raw:
+                continue  # nothing to act on
+            filed_dt = parse_full_date(filed_date_raw)
+            if filed_dt and filed_dt < CUTOFF_DATE:
+                continue
+            doc_number = make_doc_number(filed_date_raw, grantor, address_raw)
+            if doc_number in known_docs:
+                continue
+            records.append(build_record(grantor, sale_date_raw, filed_date_raw, address_raw, doc_number))
+            known_docs.add(doc_number)
+    return records
+
+
 def scrape_fc(driver, known_docs):
     """Foreclosure Notice discovery -- see module docstring for the mechanism."""
     far_future = (TODAY + timedelta(days=180)).strftime("%Y%m%d")
@@ -243,7 +328,12 @@ def scrape_fc(driver, known_docs):
                     f"  SUSPICIOUS STOP: page {page} was a full 50-row page, but "
                     f"page {page+1} found nothing — verify manually before trusting this run."
                 )
-            log.info("  No results — stopping")
+            # 2026-12-17: an empty page is usually the site's bot check, not an empty search. Say which.
+            title = (driver.title or "").lower()
+            if "attention required" in title or "just a moment" in title:
+                log.warning("  BLOCKED by clerk site (bot check), no rows. New filings come from data/clerk_import/")
+            else:
+                log.info("  No results — stopping")
             break
 
         prev_page_was_full = len(rows) >= 48
@@ -289,58 +379,7 @@ def scrape_fc(driver, known_docs):
                 page_known += 1
                 continue
 
-            has_address = looks_like_address(address_raw)
-            street, city, zip_code = clean_address(address_raw) if has_address else ("", "", "")
-
-            sale_dt = parse_month_year(sale_date_raw)
-            days_until_sale = (sale_dt.date() - TODAY.date()).days if sale_dt else None
-
-            flags = ["NEW"]
-            if not has_address:
-                flags.append("NO ADDRESS - LEGAL DESC ONLY")
-            if not grantor:
-                flags.append("NO OWNER - PARSE MISS")
-            if days_until_sale is not None:
-                if days_until_sale <= 14:
-                    flags.append("URGENT")
-                elif days_until_sale <= 30:
-                    flags.append("AUCTION SOON")
-
-            rec = {
-                "type": "NOF",
-                "source": "publicsearch",
-                "county": "tarrant",
-                "owner": grantor.title() if grantor else "",
-                "address": street,
-                "city": city,
-                "zip": zip_code,
-                "mail_addr": "",
-                "absentee": False,
-                "duplicate": False,
-                "is_new": True,
-                "doc_number": doc_number,
-                "date_filed": filed_date_raw,
-                "date_recorded": filed_date_raw,
-                "sale_date": sale_date_raw,
-                "days_until_sale": days_until_sale,
-                "run_ts": TODAY.isoformat(),
-                "flags": flags,
-                "lender": "",
-                "loan_amount": "",
-                "loan_date": "",
-                "trustee": "",
-                "tenure_years": None,
-                "tenure_score_bonus": 0,
-                "prop_id": "",
-                "deed_date": "",
-                "last_sale_amt": "",
-                "appraised_value": "",
-                "appr_history": [],
-                "appr_trend": "",
-                "stacked": False,
-                "score": (8 if days_until_sale is not None and days_until_sale <= 30 else 6) if has_address else 4,
-            }
-            records.append(rec)
+            records.append(build_record(grantor, sale_date_raw, filed_date_raw, address_raw, doc_number))
             known_docs.add(doc_number)
             page_new += 1
 
@@ -406,6 +445,9 @@ def main():
             pass
 
     log.info(f"FC: {len(new_records)} new records")
+    imported = load_manual_clerk_imports(known_docs)
+    log.info(f"Hand-read imports: {len(imported)} new records")
+    new_records += imported
     all_records = existing + new_records
     # 2026-12-02: owner/value/mailing enrichment from the TAD certified roll (see tad_enrich.py). Never blocks the run.
     try:

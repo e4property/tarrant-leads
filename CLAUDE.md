@@ -37,5 +37,10 @@ column shape applies to another — verify live first, every time.
 - Pre-foreclosure (Appointment of Substitute Trustee equivalent) not
   built — FC/Foreclosure Notice discovery only so far.
 
+## Clerk site blocks the robot (seen since 2026-12-10, confirmed 2026-12-17)
+The robot gets Cloudflare's block page, so new filings are read by the user in their own Chrome
+and loaded from `data/clerk_import/*.json` (`load_manual_clerk_imports`). Tool:
+`../_tarrant_clerk_import.py` (dry run, then `--write --push`). Do not try to get around the block.
+
 ## GitHub Secrets Required
 None yet — this source is public/unauthenticated as tested.
