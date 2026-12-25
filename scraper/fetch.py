@@ -60,6 +60,7 @@ PAGE_TIMEOUT = 40
 
 RECORDS_PATH = Path("dashboard/records.json")
 IMPORT_DIR = Path("data/clerk_import")   # hand-read listing rows, see load_manual_clerk_imports
+PURGED_PATH = Path("data/purged_doc_numbers.json")   # past-sale leads removed by hand; never re-add them
 TODAY = datetime.now(timezone.utc)
 CUTOFF_DATE = TODAY - timedelta(days=KEEP_DAYS)
 
@@ -434,6 +435,8 @@ def main():
         r["is_new"] = False
 
     known_docs = {r["doc_number"] for r in existing if r.get("doc_number")}
+    if PURGED_PATH.exists():
+        known_docs |= set(json.loads(PURGED_PATH.read_text(encoding="utf-8")))
 
     driver = get_driver()
     try:
